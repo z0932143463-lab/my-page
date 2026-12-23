@@ -99,7 +99,7 @@ const DEF = {
   rsiLen:6, rsiSm:5, qqeFac:3, thresh:3, bbLen:50, bbMult:0.35,
   pbBars:10, syncBars:3, useLong:true, useShort:true,
   useMtf:false, tf1:15, tf2:60, tf3:240,
-  slMode:'far', swingLen:10, atrBuf:0.1, rr1:1, tp1Pct:50, runMode:'channel', rr2:2,
+  slMode:'far', swingLen:10, atrBuf:0.1, rr1:1, tp1Pct:50, runMode:'channel', rr2:2, beR:0,
   riskPct:1, maxLev:5, maxLoss:3,
   capital:10000, fee:0.05, slip:2
 };
@@ -185,7 +185,7 @@ function run(d, params, opt){
   function touch(px, i, gap){   // gap: 開盤價檢查, 成交在開盤價
     if(!pos) return;
     const s=pos.side;
-    if((px-pos.stop)*s<=0){ fill((gap?px:pos.stop)-slip*s, pos.qty, pos.tp1Done?'保本/止損':'止損', i); return; }
+    if((px-pos.stop)*s<=0){ fill((gap?px:pos.stop)-slip*s, pos.qty, pos.tp1Done?'保本/止損':pos.be?'保本':'止損', i); return; }
     if(!pos.tp1Done && pos.tp1!=null && (px-pos.tp1)*s>=0){
       const q=p.tp1Pct>=100?pos.qty:pos.init*p.tp1Pct/100; pos.tp1Done=true;
       fill(gap?px:pos.tp1, q, '目標1', i); return;
@@ -202,7 +202,7 @@ function run(d, params, opt){
     if(pending){
       const s=pending.side, px=o+slip*s, fee=px*pending.qty*feeR;
       cash-=fee;
-      pos={side:s, entry:px, entryT:t, sl:pending.sl, stop:pending.sl, tp1:pending.tp1, tp2:null, tp1Done:false,
+      pos={side:s, entry:px, entryT:t, sl:pending.sl, stop:pending.sl, tp1:pending.tp1, tp2:null, tp1Done:false, be:false,
            qty:pending.qty, init:pending.qty, risk:pending.risk, pnl:-fee, fees:fee, exits:[]};
       pending=null;
     }
@@ -217,7 +217,8 @@ function run(d, params, opt){
 
     // 3) 收盤後: 風控、訊號、更新掛單
     const dn=Math.floor((t+TZ)/DAY); if(dn!==day){day=dn; streak=0;}
-    while(trades.length>halts){ const tr=trades[halts++]; streak = tr.pnl<0 ? streak+1 : 0; }
+    while(trades.length>halts){ const tr=trades[halts++]; if(tr.exits.length===1&&tr.exits[0].reason==='保本') continue;  // 提前保本不算止損
+      streak = tr.pnl<0 ? streak+1 : 0; }
 
     const F=ind.emaF[i], sTop=Math.max(ind.s1[i],ind.s2[i]), sBot=Math.min(ind.s1[i],ind.s2[i]),
           bTop=Math.max(ind.b1[i],ind.b2[i]), bBot=Math.min(ind.b1[i],ind.b2[i]);
@@ -246,7 +247,9 @@ function run(d, params, opt){
     }
     if(pos){
       const s=pos.side, r=(pos.entry-pos.sl)*s;
-      if(!pos.tp1Done){ pos.stop=pos.sl; pos.tp1=pos.entry+s*r*p.rr1; }
+      if(!pos.tp1Done){
+        if(p.beR>0 && ((s===1?h:l)-pos.entry)*s>=r*p.beR) pos.be=true;   // 下一根起生效
+        pos.stop=pos.be?pos.entry:pos.sl; pos.tp1=pos.entry+s*r*p.rr1; }
       else{
         pos.stop = s===1?Math.max(pos.sl,pos.entry):Math.min(pos.sl,pos.entry);
         pos.tp2 = p.runMode==='fixed' ? pos.entry+s*r*p.rr2 : null;
@@ -291,11 +294,11 @@ const TF={5:'5m',15:'15m',30:'30m',60:'1H',240:'4H',1440:'1D'};
 const GROUPS=[
  ['回測設定',1,[['inst','幣對','text'],['bar','週期',Object.keys(BAR).map(k=>[k,k])],['start','開始日期','date'],['end','結束日期','date'],['capital','初始資金 USDT'],['fee','手續費 %／邊'],['slip','滑點 (ticks)']]],
  ['進場條件',1,[['useLong','做多','ck'],['useShort','做空','ck'],['pbBars','回踩後有效根數'],['syncBars','EMA12 後等 QQE 根數'],['useMtf','多週期共振過濾','ck'],['tf1','共振週期 1',Object.entries(TF)],['tf2','共振週期 2',Object.entries(TF)],['tf3','共振週期 3',Object.entries(TF)]]],
- ['止損／出場',1,[['slMode','止損位置',[['far','取較遠者'],['swing','波段高低點'],['channel','小通道外側']]],['swingLen','波段回看根數'],['atrBuf','止損緩衝 ATR 倍'],['rr1','目標1 盈虧比'],['tp1Pct','目標1 減倉 %'],['runMode','剩餘倉位出場',[['channel','收盤破小通道'],['fixed','固定盈虧比'],['be','僅保本止損']]],['rr2','目標2 盈虧比（固定）']]],
+ ['止損／出場',1,[['slMode','止損位置',[['far','取較遠者'],['swing','波段高低點'],['channel','小通道外側']]],['swingLen','波段回看根數'],['atrBuf','止損緩衝 ATR 倍'],['beR','提前保本觸發 R（0＝關閉）'],['rr1','目標1 盈虧比'],['tp1Pct','目標1 減倉 %'],['runMode','剩餘倉位出場',[['channel','收盤破小通道'],['fixed','固定盈虧比'],['be','僅保本止損']]],['rr2','目標2 盈虧比（固定）']]],
  ['風控',0,[['riskPct','單筆風險 %（上限 5）'],['maxLev','最大槓桿（上限 10）'],['maxLoss','單日連虧停手次數']]],
  ['指標參數',0,[['lenF','過濾線 EMA'],['lenS1','小通道 1'],['lenS2','小通道 2'],['lenB1','大通道 1'],['lenB2','大通道 2'],['warm','暖機根數'],['rsiLen','QQE RSI 長度'],['rsiSm','RSI 平滑'],['qqeFac','QQE 因子'],['thresh','柱體門檻'],['bbLen','布林長度'],['bbMult','布林倍數']]]
 ];
-const LIMIT={capital:[1,1e12],fee:[0,1],slip:[0,100],pbBars:[1,500],syncBars:[1,100],swingLen:[2,500],atrBuf:[0,10],rr1:[.1,20],rr2:[.1,50],tp1Pct:[1,100],riskPct:[.05,5],maxLev:[1,10],maxLoss:[1,100],lenF:[1,2000],lenS1:[1,2000],lenS2:[1,2000],lenB1:[1,3000],lenB2:[1,3000],warm:[0,20000],rsiLen:[2,200],rsiSm:[1,200],qqeFac:[.1,20],thresh:[0,50],bbLen:[2,500],bbMult:[.01,10]};
+const LIMIT={capital:[1,1e12],fee:[0,1],slip:[0,100],pbBars:[1,500],syncBars:[1,100],swingLen:[2,500],atrBuf:[0,10],rr1:[.1,20],rr2:[.1,50],beR:[0,20],tp1Pct:[1,100],riskPct:[.05,5],maxLev:[1,10],maxLoss:[1,100],lenF:[1,2000],lenS1:[1,2000],lenS2:[1,2000],lenB1:[1,3000],lenB2:[1,3000],warm:[0,20000],rsiLen:[2,200],rsiSm:[1,200],qqeFac:[.1,20],thresh:[0,50],bbLen:[2,500],bbMult:[.01,10]};
 const INT=new Set(['pbBars','syncBars','swingLen','tp1Pct','maxLoss','lenF','lenS1','lenS2','lenB1','lenB2','warm','rsiLen','rsiSm','bbLen','slip']);
 const defaults=()=>({...Engine.DEF,inst:'BTC-USDT-SWAP',bar:'30m',start:iso(Date.now()-365*864e5),end:iso(Date.now())});
 const NAMES={};
@@ -381,6 +384,7 @@ async function load(v,inst,useImport){
   let pre=Math.max(v.warm,v.lenB2)*ms;
   if(v.useMtf) pre=Math.max(pre,(v.lenB2+5)*Math.max(v.tf1,v.tf2,v.tf3)*60000);
   if((to-from+pre)/ms>200000) throw new Error('資料超過 20 萬根，請縮短區間或改大週期');
+  if(v.useMtf&&[v.tf1,v.tf2,v.tf3].some(t=>t<BAR[v.bar])) throw new Error('共振週期不能小於 K 線週期（'+v.bar+'），請調整三個共振週期');
   if(!insts.length) await fillInsts();
   const d=await candles(inst,v.bar,from-pre,to);
   if(!d.t.length) throw new Error('沒有資料');
@@ -460,7 +464,7 @@ $('#csv').onclick=()=>{ if(!last)return msg('請先執行回測',true);
 };
 
 // 掃描
-const SWEEP=['rr1','rr2','tp1Pct','pbBars','syncBars','swingLen','atrBuf','lenF','lenS1','lenS2','lenB1','lenB2','rsiLen','rsiSm','qqeFac','thresh','bbLen','bbMult','riskPct'];
+const SWEEP=['beR','rr1','rr2','tp1Pct','pbBars','syncBars','swingLen','atrBuf','lenF','lenS1','lenS2','lenB1','lenB2','rsiLen','rsiSm','qqeFac','thresh','bbLen','bbMult','riskPct'];
 function fillSweep(){ const o=SWEEP.map(k=>`<option value="${k}">${NAMES[k]}</option>`).join(''); $('#ka').innerHTML=o; $('#kb').innerHTML='<option value="">（無）</option>'+o; $('#ka').value='rr1'; $('#kb').value='swingLen'; }
 function range(k,p){ const [a,b,s]=[0,1,2].map(i=>+$('#'+p+i).value); if(!(s>0&&b>=a)) throw new Error(NAMES[k]+'：範圍或間隔不正確');
   const [lo,hi]=LIMIT[k], out=[]; for(let i=0;a+i*s<=b+1e-9&&i<=500;i++){let x=+(a+i*s).toFixed(6); if(INT.has(k))x=Math.round(x); if(x>=lo&&x<=hi&&!out.includes(x))out.push(x);}
@@ -505,7 +509,7 @@ function showCmp(){
   $('#cmpT').innerHTML=`<tr><th>項目</th>${L.map(x=>`<th>${esc(x.name)}</th>`).join('')}</tr>`+
     [['交易','n',0],['勝率 %','win',1],['獲利因子','pf',2],['平均 R','avgR',2],['報酬 %','ret',2],['最大回撤 %','dd',2]].map(([l,k,n])=>row(l,x=>f(x.all[k],n))).join('')+
     
-    diff.map(k=>row('參數：'+(NAMES[k]||k),x=>esc(x.v[k]))).join('')+
+    diff.map(k=>row('參數：'+(NAMES[k]||k),x=>esc(x.v[k]??Engine.DEF[k]))).join('')+
     row('',x=>`<button data-load="${x.id}">套用</button> <button data-del="${x.id}">刪除</button>`);
 }
 $('#cmpT').onclick=e=>{const {load:l,del}=e.target.dataset, L=store.get('sk_cmp',[]);
